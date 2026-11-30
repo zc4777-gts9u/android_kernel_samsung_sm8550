@@ -1534,7 +1534,9 @@ static int goodix_ts_suspend(struct goodix_ts_core *core_data)
 	ts_info("Suspend start, lp:0x%x ed:%d pocket_mode:%d fod_lp_mode:%d",
 			core_data->plat_data->lowpower_mode, core_data->plat_data->ed_enable,
 			core_data->plat_data->pocket_mode, core_data->plat_data->fod_lp_mode);
+	mutex_lock(&core_data->pen_mode_mutex);
 	atomic_set(&core_data->suspended, 1);
+	mutex_unlock(&core_data->pen_mode_mutex);
 	/* disable irq */
 	hw_ops->irq_enable(core_data, false);
 
@@ -1573,6 +1575,8 @@ out:
 	ts_info("Suspend end");
 	return 0;
 }
+
+static void goodix_restore_pen_mode(struct goodix_ts_core *ts);
 
 void goodix_ts_reinit(void *data)
 {
@@ -1638,6 +1642,8 @@ void goodix_ts_reinit(void *data)
 		ts_info("set low sensitivity mode on");
 		goodix_set_cmd(core_data, GOODIX_LS_MODE_ADDR, core_data->plat_data->low_sensitivity_mode);
 	}
+
+	goodix_restore_pen_mode(core_data);
 }
 
 /**
@@ -1674,6 +1680,7 @@ static int goodix_ts_resume(struct goodix_ts_core *core_data)
 					mutex_unlock(&goodix_modules.mutex);
 					ts_info("Canceled by module:%s",
 							ext_module->name);
+					goodix_restore_pen_mode(core_data);
 					goto out;
 				}
 			}
@@ -2233,7 +2240,6 @@ static int goodix_ccic_notification(struct notifier_block *nb,
 #endif
 #endif
 
-#if IS_ENABLED(CONFIG_INPUT_SEC_NOTIFIER)
 static int goodix_set_pen_mode(struct goodix_ts_core *core_data, bool pen_in)
 {
 	struct goodix_ts_cmd temp_cmd;
@@ -2255,6 +2261,38 @@ static int goodix_set_pen_mode(struct goodix_ts_core *core_data, bool pen_in)
 	return ret;
 }
 
+static int goodix_apply_pen_mode_locked(struct goodix_ts_core *ts)
+{
+	if (atomic_read(&ts->suspended) ||
+	    READ_ONCE(ts->plat_data->power_state) != SEC_INPUT_STATE_POWER_ON ||
+	    READ_ONCE(ts->plat_data->shutdown_called))
+		return 0;
+
+	return goodix_set_pen_mode(ts, ts->always_palm_rejection || ts->pen_hovering);
+}
+
+int goodix_ts_set_always_palm_rejection(struct goodix_ts_core *ts, bool enabled)
+{
+	int ret;
+
+	mutex_lock(&ts->pen_mode_mutex);
+	ts->always_palm_rejection = enabled;
+	ts->palm_rejection_configured = true;
+	ret = goodix_apply_pen_mode_locked(ts);
+	mutex_unlock(&ts->pen_mode_mutex);
+
+	return ret;
+}
+
+static void goodix_restore_pen_mode(struct goodix_ts_core *ts)
+{
+	mutex_lock(&ts->pen_mode_mutex);
+	if (ts->palm_rejection_configured)
+		goodix_apply_pen_mode_locked(ts);
+	mutex_unlock(&ts->pen_mode_mutex);
+}
+
+#if IS_ENABLED(CONFIG_INPUT_SEC_NOTIFIER)
 static int goodix_input_notify_call(struct notifier_block *n, unsigned long data, void *v)
 {
 	struct goodix_ts_core *core_data = container_of(n, struct goodix_ts_core, sec_input_nb);
@@ -2262,15 +2300,12 @@ static int goodix_input_notify_call(struct notifier_block *n, unsigned long data
 	if (!core_data)
 		return -ENODEV;
 
-	switch (data) {
-	case NOTIFIER_WACOM_PEN_HOVER_IN:
-		goodix_set_pen_mode(core_data, true);
-		break;
-	case NOTIFIER_WACOM_PEN_HOVER_OUT:
-		goodix_set_pen_mode(core_data, false);
-		break;
-	default:
-		break;
+	if (data == NOTIFIER_WACOM_PEN_HOVER_IN || data == NOTIFIER_WACOM_PEN_HOVER_OUT) {
+		mutex_lock(&core_data->pen_mode_mutex);
+		core_data->pen_hovering = data == NOTIFIER_WACOM_PEN_HOVER_IN;
+		if (!core_data->always_palm_rejection)
+			goodix_set_pen_mode(core_data, core_data->pen_hovering);
+		mutex_unlock(&core_data->pen_mode_mutex);
 	}
 
 	return 0;
@@ -2561,6 +2596,7 @@ retry_dev_confirm:
 	goodix_modules.core_data = core_data;
 	core_module_prob_state = CORE_MODULE_PROB_SUCCESS;
 	mutex_init(&core_data->modechange_mutex);
+	mutex_init(&core_data->pen_mode_mutex);
 	ts_info("goodix_ts_core init stage1 success");
 
 	ret = goodix_later_init_thread(core_data);
@@ -2605,6 +2641,7 @@ retry_dev_confirm:
 err_out:
 	core_data->init_stage = CORE_INIT_FAIL;
 	core_module_prob_state = CORE_MODULE_PROB_FAILED;
+	mutex_destroy(&core_data->pen_mode_mutex);
 	mutex_destroy(&core_data->modechange_mutex);
 	ts_err("goodix_ts_core failed, ret:%d", ret);
 	return ret;
@@ -2649,6 +2686,7 @@ static int goodix_ts_remove(struct platform_device *pdev)
 		goodix_ts_procfs_exit(core_data);
 		goodix_ts_power_off(core_data);
 	}
+	mutex_destroy(&core_data->pen_mode_mutex);
 
 	return 0;
 }

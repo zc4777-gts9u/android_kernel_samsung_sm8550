@@ -2532,6 +2532,21 @@ static void set_note_mode(void *device_data)
 	sec_cmd_set_cmd_exit(sec);
 }
 
+static void set_always_palm_rejection(void *device_data)
+{
+	struct sec_cmd_data *sec = device_data;
+	struct goodix_ts_core *ts = container_of(sec, struct goodix_ts_core, sec);
+	int enabled = sec->cmd_param[0];
+	bool success;
+
+	sec_cmd_set_default_result(sec);
+	success = (enabled == 0 || enabled == 1) &&
+		  goodix_ts_set_always_palm_rejection(ts, enabled) >= 0;
+	sec->cmd_state = success ? SEC_CMD_STATUS_OK : SEC_CMD_STATUS_FAIL;
+	sec_cmd_set_cmd_result(sec, success ? "OK" : "NG", 2);
+	sec_cmd_set_cmd_exit(sec);
+}
+
 static void spay_enable(void *device_data)
 {
 	struct sec_cmd_data *sec = (struct sec_cmd_data *)device_data;
@@ -3454,6 +3469,7 @@ static struct sec_cmd sec_cmds[] = {
 	{SEC_CMD("run_sram_test", run_sram_test),},
 	{SEC_CMD("set_sip_mode", set_sip_mode),},
 	{SEC_CMD_H("set_note_mode", set_note_mode),},
+	{SEC_CMD_H("set_always_palm_rejection", set_always_palm_rejection),},
 	{SEC_CMD_H("set_game_mode", set_game_mode),},
 	{SEC_CMD_H("pocket_mode_enable", pocket_mode_enable),},
 	{SEC_CMD_H("ear_detect_enable", ear_detect_enable),},

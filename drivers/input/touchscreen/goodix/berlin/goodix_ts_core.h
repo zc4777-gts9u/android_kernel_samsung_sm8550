@@ -623,6 +623,11 @@ struct goodix_ts_core {
 	bool enable_esd_check;
 
 	struct mutex modechange_mutex;
+	/* Protect the requested pen mode and its firmware updates. */
+	struct mutex pen_mode_mutex;
+	bool pen_hovering;
+	bool always_palm_rejection;
+	bool palm_rejection_configured;
 
 	int irq;
 	size_t irq_trig_cnt;
@@ -836,6 +841,7 @@ void goodix_ts_run_rawdata_all(struct goodix_ts_core *cd);
 int goodix_write_nvm_data(struct goodix_ts_core *cd, unsigned char *data, int size);
 int goodix_read_nvm_data(struct goodix_ts_core *cd, unsigned char *data, int size);
 
+int goodix_ts_set_always_palm_rejection(struct goodix_ts_core *ts, bool enabled);
 int goodix_ts_cmd_init(struct goodix_ts_core *ts);
 void goodix_ts_cmd_remove(struct goodix_ts_core *ts);
 
