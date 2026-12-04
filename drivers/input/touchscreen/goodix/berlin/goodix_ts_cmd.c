@@ -14,6 +14,9 @@
  * General Public License for more details.
  *
  */
+#include <linux/rcupdate.h>
+#include <linux/sysfs.h>
+
 #include "goodix_ts_core.h"
 
 int goodix_set_cmd(struct goodix_ts_core *core_data, u8 reg, u8 mode)
@@ -4121,6 +4124,9 @@ int goodix_ts_cmd_init(struct goodix_ts_core *ts)
 		goto exit;
 	}
 
+	rcu_assign_pointer(ts->scrub_pos_node,
+			sysfs_get_dirent(ts->sec.fac_dev->kobj.sd, "scrub_pos"));
+
 	return 0;
 
 exit:
@@ -4129,7 +4135,13 @@ exit:
 
 void goodix_ts_cmd_remove(struct goodix_ts_core *ts)
 {
+	struct kernfs_node *scrub_pos_node;
+
 	ts_info("called");
+
+	scrub_pos_node = rcu_replace_pointer(ts->scrub_pos_node, NULL, true);
+	synchronize_rcu();
+	sysfs_put(scrub_pos_node);
 
 	sec_input_sysfs_remove(&ts->plat_data->input_dev->dev.kobj);
 

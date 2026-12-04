@@ -582,6 +582,7 @@ struct goodix_ts_core {
 	struct input_dev *input_dev;
 	struct input_dev *input_dev_proximity;
 	struct sec_cmd_data sec;
+	struct kernfs_node __rcu *scrub_pos_node;
 	struct sec_ts_plat_data *plat_data;
 	
 	/* TODO counld we remove this from core data? */

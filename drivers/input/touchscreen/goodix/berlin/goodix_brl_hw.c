@@ -14,6 +14,9 @@
  * General Public License for more details.
  *
  */
+#include <linux/rcupdate.h>
+#include <linux/sysfs.h>
+
 #include "goodix_ts_core.h"
 
 
@@ -1460,6 +1463,8 @@ static void goodix_parse_gesture(struct goodix_ts_core *cd, u8 *buf)
 
 static void goodix_ts_report_gesture(struct goodix_ts_core *cd, struct goodix_ts_event *ts_event)
 {
+	struct kernfs_node *scrub_pos_node;
+
 	switch (ts_event->gesture_type) {
 	case SEC_TS_GESTURE_CODE_SWIPE:
 		ts_event->scrub_id = SPONGE_EVENT_TYPE_SPAY;
@@ -1495,6 +1500,13 @@ static void goodix_ts_report_gesture(struct goodix_ts_core *cd, struct goodix_ts
 			ts_event->scrub_y = (ts_event->gesture_data[1] << 4) | (ts_event->gesture_data[2] & 0x0F);
 			sec_input_gesture_report(cd->bus->dev, ts_event->scrub_id,
 							ts_event->scrub_x, ts_event->scrub_y);
+
+			/* Wake the screen-off fingerprint sensor polling scrub_pos. */
+			rcu_read_lock();
+			scrub_pos_node = rcu_dereference(cd->scrub_pos_node);
+			if (scrub_pos_node)
+				sysfs_notify_dirent(scrub_pos_node);
+			rcu_read_unlock();
 			ts_info("FOD %sPRESS", ts_event->gesture_id ? "" : "LONG");
 		} else if (ts_event->gesture_id == 2) {
 			ts_event->scrub_id = SPONGE_EVENT_TYPE_FOD_RELEASE;
