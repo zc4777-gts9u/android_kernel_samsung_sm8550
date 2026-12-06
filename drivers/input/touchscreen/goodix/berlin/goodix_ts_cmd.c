@@ -2535,21 +2535,6 @@ static void set_note_mode(void *device_data)
 	sec_cmd_set_cmd_exit(sec);
 }
 
-static void set_always_palm_rejection(void *device_data)
-{
-	struct sec_cmd_data *sec = device_data;
-	struct goodix_ts_core *ts = container_of(sec, struct goodix_ts_core, sec);
-	int enabled = sec->cmd_param[0];
-	bool success;
-
-	sec_cmd_set_default_result(sec);
-	success = (enabled == 0 || enabled == 1) &&
-		  goodix_ts_set_always_palm_rejection(ts, enabled) >= 0;
-	sec->cmd_state = success ? SEC_CMD_STATUS_OK : SEC_CMD_STATUS_FAIL;
-	sec_cmd_set_cmd_result(sec, success ? "OK" : "NG", 2);
-	sec_cmd_set_cmd_exit(sec);
-}
-
 static void spay_enable(void *device_data)
 {
 	struct sec_cmd_data *sec = (struct sec_cmd_data *)device_data;
@@ -3472,7 +3457,6 @@ static struct sec_cmd sec_cmds[] = {
 	{SEC_CMD("run_sram_test", run_sram_test),},
 	{SEC_CMD("set_sip_mode", set_sip_mode),},
 	{SEC_CMD_H("set_note_mode", set_note_mode),},
-	{SEC_CMD_H("set_always_palm_rejection", set_always_palm_rejection),},
 	{SEC_CMD_H("set_game_mode", set_game_mode),},
 	{SEC_CMD_H("pocket_mode_enable", pocket_mode_enable),},
 	{SEC_CMD_H("ear_detect_enable", ear_detect_enable),},
@@ -4056,6 +4040,52 @@ out:
 	return count;
 }
 
+/* Allow for finger movement between the reported down event and the HAL write. */
+#define GOODIX_UDFPS_MATCH_RADIUS 48
+
+static ssize_t udfps_touch_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct sec_cmd_data *sec = dev_get_drvdata(dev);
+	struct goodix_ts_core *ts = container_of(sec, struct goodix_ts_core, sec);
+	struct sec_ts_plat_data *pdata = ts->plat_data;
+	bool end = sysfs_streq(buf, "0");
+	int closest = GOODIX_UDFPS_MATCH_RADIUS * GOODIX_UDFPS_MATCH_RADIUS + 1;
+	unsigned int x, y;
+	int i, dx, dy, distance;
+	char extra;
+
+	if (!end && (!pdata->support_fod ||
+			sscanf(buf, "%u %u %c", &x, &y, &extra) != 2 ||
+			x > pdata->max_x || y > pdata->max_y))
+		return -EINVAL;
+
+	mutex_lock(&ts->coord_mutex);
+	ts->udfps_slot = -1;
+	if (!end && !atomic_read(&ts->suspended)) {
+		for (i = 0; i < GOODIX_MAX_TOUCH; i++) {
+			const struct sec_ts_coordinate *coord = &pdata->coord[i];
+
+			if ((coord->action != SEC_TS_COORDINATE_ACTION_PRESS &&
+					coord->action != SEC_TS_COORDINATE_ACTION_MOVE) ||
+					coord->ttype != SEC_TS_TOUCHTYPE_NORMAL ||
+					coord->palm_count)
+				continue;
+			dx = coord->x - (int)x;
+			dy = coord->y - (int)y;
+			distance = dx * dx + dy * dy;
+			if (distance < closest) {
+				closest = distance;
+				ts->udfps_slot = i;
+			}
+		}
+	}
+	mutex_unlock(&ts->coord_mutex);
+
+	return count;
+}
+
+static DEVICE_ATTR_WO(udfps_touch);
 static DEVICE_ATTR(prox_power_off, 0664, prox_power_off_show, prox_power_off_store);
 static DEVICE_ATTR(virtual_prox, 0664, protos_event_show, protos_event_store);
 static DEVICE_ATTR(sensitivity_mode, 0664, sensitivity_mode_show, sensitivity_mode_store);
@@ -4068,6 +4098,7 @@ static DEVICE_ATTR(get_lp_dump, 0444, get_lp_dump, NULL);
 static DEVICE_ATTR(enabled, 0664, enabled_show, enabled_store);
 
 static struct attribute *cmd_attributes[] = {
+	&dev_attr_udfps_touch.attr,
 	&dev_attr_scrub_pos.attr,
 //	&dev_attr_hw_param.attr,
 	&dev_attr_sensitivity_mode.attr,

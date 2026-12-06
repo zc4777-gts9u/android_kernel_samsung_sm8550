@@ -1252,7 +1252,6 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 static void goodix_ts_force_release_all_finger(struct goodix_ts_core *core_data)
 {
 	struct sec_ts_plat_data *pdata = core_data->plat_data;
-	struct goodix_ts_event *ts_event = &core_data->ts_event;
 	int i, tc_cnt = 0;
 
 	for (i = 0; i < GOODIX_MAX_TOUCH; i++) {
@@ -1266,10 +1265,7 @@ static void goodix_ts_force_release_all_finger(struct goodix_ts_core *core_data)
 		return;
 
 	ts_info("tc:%d", tc_cnt);
-	sec_input_release_all_finger(core_data->bus->dev);
-
-	/* clean event buffer */
-	memset(ts_event, 0, sizeof(*ts_event));
+	goodix_ts_release_all_finger(core_data);
 }
 
 
@@ -1277,7 +1273,10 @@ void goodix_ts_release_all_finger(struct goodix_ts_core *core_data)
 {
 	struct goodix_ts_event *ts_event = &core_data->ts_event;
 
+	mutex_lock(&core_data->coord_mutex);
+	core_data->udfps_slot = -1;
 	sec_input_release_all_finger(core_data->bus->dev);
+	mutex_unlock(&core_data->coord_mutex);
 
 	/* clean event buffer */
 	memset(ts_event, 0, sizeof(*ts_event));
@@ -2263,31 +2262,31 @@ static int goodix_set_pen_mode(struct goodix_ts_core *core_data, bool pen_in)
 
 static int goodix_apply_pen_mode_locked(struct goodix_ts_core *ts)
 {
+	bool pen_in = ts->pen_hovering;
+	int i, ret;
+
 	if (atomic_read(&ts->suspended) ||
 	    READ_ONCE(ts->plat_data->power_state) != SEC_INPUT_STATE_POWER_ON ||
 	    READ_ONCE(ts->plat_data->shutdown_called))
 		return 0;
 
-	return goodix_set_pen_mode(ts, ts->always_palm_rejection || ts->pen_hovering);
-}
+	ret = goodix_set_pen_mode(ts, pen_in);
+	if (ret < 0 || pen_in)
+		return ret;
 
-int goodix_ts_set_always_palm_rejection(struct goodix_ts_core *ts, bool enabled)
-{
-	int ret;
+	/* Forget old contact classifications once the controller accepts pen-out. */
+	mutex_lock(&ts->coord_mutex);
+	for (i = 0; i < GOODIX_MAX_TOUCH; i++)
+		ts->plat_data->coord[i].palm_count = 0;
+	mutex_unlock(&ts->coord_mutex);
 
-	mutex_lock(&ts->pen_mode_mutex);
-	ts->always_palm_rejection = enabled;
-	ts->palm_rejection_configured = true;
-	ret = goodix_apply_pen_mode_locked(ts);
-	mutex_unlock(&ts->pen_mode_mutex);
-
-	return ret;
+	return 0;
 }
 
 static void goodix_restore_pen_mode(struct goodix_ts_core *ts)
 {
 	mutex_lock(&ts->pen_mode_mutex);
-	if (ts->palm_rejection_configured)
+	if (ts->pen_mode_configured)
 		goodix_apply_pen_mode_locked(ts);
 	mutex_unlock(&ts->pen_mode_mutex);
 }
@@ -2303,8 +2302,8 @@ static int goodix_input_notify_call(struct notifier_block *n, unsigned long data
 	if (data == NOTIFIER_WACOM_PEN_HOVER_IN || data == NOTIFIER_WACOM_PEN_HOVER_OUT) {
 		mutex_lock(&core_data->pen_mode_mutex);
 		core_data->pen_hovering = data == NOTIFIER_WACOM_PEN_HOVER_IN;
-		if (!core_data->always_palm_rejection)
-			goodix_set_pen_mode(core_data, core_data->pen_hovering);
+		core_data->pen_mode_configured = true;
+		goodix_apply_pen_mode_locked(core_data);
 		mutex_unlock(&core_data->pen_mode_mutex);
 	}
 
@@ -2597,6 +2596,8 @@ retry_dev_confirm:
 	core_module_prob_state = CORE_MODULE_PROB_SUCCESS;
 	mutex_init(&core_data->modechange_mutex);
 	mutex_init(&core_data->pen_mode_mutex);
+	mutex_init(&core_data->coord_mutex);
+	core_data->udfps_slot = -1;
 	ts_info("goodix_ts_core init stage1 success");
 
 	ret = goodix_later_init_thread(core_data);
@@ -2641,6 +2642,7 @@ retry_dev_confirm:
 err_out:
 	core_data->init_stage = CORE_INIT_FAIL;
 	core_module_prob_state = CORE_MODULE_PROB_FAILED;
+	mutex_destroy(&core_data->coord_mutex);
 	mutex_destroy(&core_data->pen_mode_mutex);
 	mutex_destroy(&core_data->modechange_mutex);
 	ts_err("goodix_ts_core failed, ret:%d", ret);
@@ -2686,6 +2688,7 @@ static int goodix_ts_remove(struct platform_device *pdev)
 		goodix_ts_procfs_exit(core_data);
 		goodix_ts_power_off(core_data);
 	}
+	mutex_destroy(&core_data->coord_mutex);
 	mutex_destroy(&core_data->pen_mode_mutex);
 
 	return 0;

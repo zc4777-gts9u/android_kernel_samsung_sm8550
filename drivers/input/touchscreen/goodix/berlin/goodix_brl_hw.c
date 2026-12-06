@@ -1335,8 +1335,14 @@ static void goodix_parse_finger(struct goodix_ts_core *cd, unsigned int tid, u8 
 	touch_type = (buf[7] >> 6) + ((buf[6] & 0xC0) >> 4);
 
 	pdata->coord[tid].id = tid;
-	pdata->coord[tid].ttype = touch_type;
 	pdata->coord[tid].action = (buf[0] & 0xC0) >> 6;
+	if (cd->udfps_slot == tid) {
+		if (pdata->coord[tid].action != SEC_TS_COORDINATE_ACTION_MOVE)
+			cd->udfps_slot = -1;
+		else if (touch_type == SEC_TS_TOUCHTYPE_PALM)
+			touch_type = SEC_TS_TOUCHTYPE_NORMAL;
+	}
+	pdata->coord[tid].ttype = touch_type;
 	pdata->coord[tid].x = buf[1] << 4 | (buf[3] & 0xF0) >> 4;
 	pdata->coord[tid].y = buf[2] << 4 | (buf[3] & 0x0F);
 	pdata->coord[tid].major = buf[4];
@@ -1604,8 +1610,10 @@ restart:
 						ts_err("invalid touch id = %d", tid);
 						break;
 					}
+					mutex_lock(&cd->coord_mutex);
 					goodix_parse_finger(cd, tid, event_data);
 					goodix_ts_report_finger(cd, tid);
+					mutex_unlock(&cd->coord_mutex);
 				} else {
 					if (++cd->lpm_coord_event_cnt >= 5) {
 						cd->lpm_coord_event_cnt = 0;
@@ -1634,7 +1642,9 @@ restart:
 			event_data += BYTES_PER_POINT;
 		} while (--event_num);
 
+		mutex_lock(&cd->coord_mutex);
 		sec_input_coord_event_sync_slot(cd->bus->dev);
+		mutex_unlock(&cd->coord_mutex);
 	} else if ((buffer[0] & 0x80) && (event_num == 0)) {
 		/* if event_num equal 0, realease all fingers */
 		ts_debug("event num is zero [%02x%02x%02x]", buffer[0], buffer[1], buffer[2]);
