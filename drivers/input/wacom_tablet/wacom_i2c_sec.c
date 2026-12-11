@@ -1303,7 +1303,9 @@ static ssize_t epen_ble_charging_mode_store(struct device *dev,
 	struct sec_cmd_data *sec = dev_get_drvdata(dev);
 	struct wacom_i2c *wac_i2c = container_of(sec, struct wacom_i2c, sec);
 	struct i2c_client *client = wac_i2c->client;
+	bool direct_command;
 	int retval = 0;
+	int ret;
 
 	if (kstrtoint(buf, 0, &retval)) {
 		input_err(true, &client->dev, "%s: failed to get param\n",
@@ -1311,10 +1313,24 @@ static ssize_t epen_ble_charging_mode_store(struct device *dev,
 		return count;
 	}
 
+	direct_command = retval == EPEN_BLE_C_RESET ||
+		retval == EPEN_BLE_C_START || retval == EPEN_BLE_C_KEEP_OFF;
+
 	if (!wac_i2c->power_enable) {
-		input_err(true, &wac_i2c->client->dev,
-				"%s: power off return\n", __func__);
-		return count;
+		input_err(true, &client->dev, "%s: power off return\n", __func__);
+		return direct_command ? -EIO : count;
+	}
+
+	if (direct_command) {
+		/* Discovery needs individual Wacom commands with userspace timing. */
+		mutex_lock(&wac_i2c->ble_charge_mode_lock);
+		ret = wacom_ble_charge_mode(wac_i2c, retval);
+		if (ret > 0)
+			wac_i2c->charging = retval != EPEN_BLE_C_KEEP_OFF;
+		mutex_unlock(&wac_i2c->ble_charge_mode_lock);
+		if (ret < 0)
+			return ret;
+		return ret ? count : -EIO;
 	}
 
 #if !WACOM_SEC_FACTORY
